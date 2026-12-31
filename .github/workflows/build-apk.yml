@@ -11,7 +11,6 @@ jobs:
     steps:
       - name: Generate Project Files
         run: |
-
           mkdir -p app/src/main/java/com/example/musicmuter app/src/main/assets app/src/main/res/values app/src/main/res/values-ar app/src/main/res/xml
 
           cat << 'EOF' > settings.gradle.kts
@@ -461,7 +460,7 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-   - name: Setup Gradle
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Download ONNX Model
