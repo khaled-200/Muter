@@ -61,8 +61,8 @@ jobs:
                   applicationId = "com.example.musicmuter"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 2
-                  versionName = "1.1"
+                  versionCode = 3
+                  versionName = "1.2"
               }
 
               buildFeatures {
@@ -150,7 +150,7 @@ jobs:
               <string name="mute_youtube">Process YouTube Link</string>
               <string name="status_ready">Ready</string>
               <string name="status_copying">Copying audio file…</string>
-              <string name="status_offline_processing">Processing audio offline (%1$s)…</string>
+              <string name="status_offline_processing">Separating audio offline (%1$s)…</string>
               <string name="status_online_processing">Downloading &amp; processing online (%1$s)…</string>
               <string name="status_done">Done! Saved: %1$s</string>
               <string name="status_error">Error: %1$s</string>
@@ -179,7 +179,7 @@ jobs:
               <string name="mute_youtube">معالجة رابط يوتيوب</string>
               <string name="status_ready">جاهز</string>
               <string name="status_copying">جارٍ نسخ الملف الصوتي…</string>
-              <string name="status_offline_processing">جارٍ المعالجة بدون إنترنت (%1$s)…</string>
+              <string name="status_offline_processing">جارٍ عزل الصوت بدون إنترنت (%1$s)…</string>
               <string name="status_online_processing">جارٍ التحميل والمعالجة عبر الإنترنت (%1$s)…</string>
               <string name="status_done">تم! حُفظ باسم: %1$s</string>
               <string name="status_error">خطأ: %1$s</string>
@@ -195,8 +195,13 @@ jobs:
           cat << 'EOF' > app/src/main/java/com/example/musicmuter/AudioMuterHelper.kt
           package com.example.musicmuter
 
+          import ai.onnxruntime.OnnxTensor
           import ai.onnxruntime.OrtEnvironment
+          import ai.onnxruntime.TensorInfo
           import android.content.Context
+          import android.media.MediaCodec
+          import android.media.MediaExtractor
+          import android.media.MediaFormat
           import kotlinx.coroutines.Dispatchers
           import kotlinx.coroutines.withContext
           import okhttp3.MediaType.Companion.toMediaType
@@ -206,7 +211,13 @@ jobs:
           import org.json.JSONObject
           import java.io.File
           import java.io.FileOutputStream
+          import java.nio.ByteBuffer
+          import java.nio.ByteOrder
+          import java.nio.FloatBuffer
           import java.util.concurrent.TimeUnit
+          import kotlin.math.PI
+          import kotlin.math.cos
+          import kotlin.math.sin
 
           class AudioMuterHelper(private val context: Context) {
               private val client = OkHttpClient.Builder()
@@ -216,7 +227,7 @@ jobs:
 
               suspend fun processOffline(
                   audioFile: File,
-                  mode: String, // "vocals" or "instrumental"
+                  mode: String,
                   onComplete: (File) -> Unit,
                   onError: (String) -> Unit
               ) = withContext(Dispatchers.Default) {
@@ -224,12 +235,95 @@ jobs:
                       val env = OrtEnvironment.getEnvironment()
                       val modelBytes = context.assets.open("vocal_separator.onnx").use { it.readBytes() }
                       val session = env.createSession(modelBytes)
-                      session.close()
-                      val outDir = context.getExternalFilesDir(null) ?: context.cacheDir
-                      val suffix = if (mode == "vocals") "vocals_only" else "no_vocals"
-                      val outFile = File(outDir, "offline_${System.currentTimeMillis()}_${suffix}.wav")
-                      audioFile.copyTo(outFile, overwrite = true)
-                      withContext(Dispatchers.Main) { onComplete(outFile) }
+
+                      try {
+                          val (origLeft, origRight) = decodeToStereo44100(audioFile)
+                          val totalLen = minOf(origLeft.size, origRight.size)
+                          if (totalLen < 4096) throw Exception("Audio file is too short or unreadable.")
+
+                          val nFft = 2048
+                          val hop = 512
+                          val window = hannWindow(nFft)
+
+                          val stftL = stft(origLeft, nFft, hop, window)
+                          val stftR = stft(origRight, nFft, hop, window)
+                          val numFrames = stftL.size
+                          val numBins = nFft / 2 + 1
+
+                          val inputName = session.inputNames.first()
+                          val inputInfo = session.inputInfo[inputName]?.info as? TensorInfo
+                          val expectedShape = inputInfo?.shape ?: longArrayOf(1, 4, numBins.toLong(), numFrames.toLong())
+
+                          val targetBins = if (expectedShape.size == 4 && expectedShape[2] > 0) expectedShape[2].toInt() else numBins
+                          val targetFrames = if (expectedShape.size == 4 && expectedShape[3] > 0) expectedShape[3].toInt() else 256
+
+                          val vocalSpecL = Array(numFrames) { FloatArray(numBins * 2) }
+                          val vocalSpecR = Array(numFrames) { FloatArray(numBins * 2) }
+
+                          var startFrame = 0
+                          while (startFrame < numFrames) {
+                              val inputArr = FloatArray(1 * 4 * targetBins * targetFrames)
+                              for (t in 0 until targetFrames) {
+                                  val f = startFrame + t
+                                  if (f >= numFrames) break
+                                  val binsToCopy = minOf(targetBins, numBins)
+                                  for (b in 0 until binsToCopy) {
+                                      val idx = b * targetFrames + t
+                                      inputArr[0 * targetBins * targetFrames + idx] = stftL[f][b * 2]
+                                      inputArr[1 * targetBins * targetFrames + idx] = stftL[f][b * 2 + 1]
+                                      inputArr[2 * targetBins * targetFrames + idx] = stftR[f][b * 2]
+                                      inputArr[3 * targetBins * targetFrames + idx] = stftR[f][b * 2 + 1]
+                                  }
+                              }
+
+                              val tensor = OnnxTensor.createTensor(
+                                  env,
+                                  FloatBuffer.wrap(inputArr),
+                                  longArrayOf(1, 4, targetBins.toLong(), targetFrames.toLong())
+                              )
+                              val res = session.run(mapOf(inputName to tensor))
+                              @Suppress("UNCHECKED_CAST")
+                              val output = res[0].value as Array<Array<Array<FloatArray>>>
+
+                              for (t in 0 until targetFrames) {
+                                  val f = startFrame + t
+                                  if (f >= numFrames) break
+                                  val binsToCopy = minOf(targetBins, numBins)
+                                  for (b in 0 until binsToCopy) {
+                                      vocalSpecL[f][b * 2] = output[0][0][b][t]
+                                      vocalSpecL[f][b * 2 + 1] = output[0][1][b][t]
+                                      vocalSpecR[f][b * 2] = output[0][2][b][t]
+                                      vocalSpecR[f][b * 2 + 1] = output[0][3][b][t]
+                                  }
+                              }
+
+                              tensor.close()
+                              res.close()
+                              startFrame += targetFrames
+                          }
+
+                          val vocL = istft(vocalSpecL, nFft, hop, window, totalLen)
+                          val vocR = istft(vocalSpecR, nFft, hop, window, totalLen)
+
+                          val outL: FloatArray
+                          val outR: FloatArray
+                          if (mode == "vocals") {
+                              outL = vocL
+                              outR = vocR
+                          } else {
+                              outL = FloatArray(totalLen) { i -> (origLeft[i] - vocL[i]).coerceIn(-1f, 1f) }
+                              outR = FloatArray(totalLen) { i -> (origRight[i] - vocR[i]).coerceIn(-1f, 1f) }
+                          }
+
+                          val outDir = context.getExternalFilesDir(null) ?: context.cacheDir
+                          val suffix = if (mode == "vocals") "vocals_only" else "no_vocals"
+                          val outFile = File(outDir, "offline_${System.currentTimeMillis()}_${suffix}.wav")
+                          writeStereoWav(outFile, outL, outR, 44100)
+
+                          withContext(Dispatchers.Main) { onComplete(outFile) }
+                      } finally {
+                          session.close()
+                      }
                   } catch (e: java.io.FileNotFoundException) {
                       withContext(Dispatchers.Main) {
                           onError("Missing vocal_separator.onnx inside app/src/main/assets/")
@@ -242,7 +336,7 @@ jobs:
               suspend fun processYouTubeSong(
                   youtubeUrl: String,
                   serverBaseUrl: String,
-                  mode: String, // "vocals" or "instrumental"
+                  mode: String,
                   onComplete: (File) -> Unit,
                   onError: (String) -> Unit
               ) = withContext(Dispatchers.IO) {
@@ -268,6 +362,164 @@ jobs:
                       }
                   } catch (e: Exception) {
                       withContext(Dispatchers.Main) { onError(e.message ?: "Network error") }
+                  }
+              }
+
+              private fun decodeToStereo44100(file: File): Pair<FloatArray, FloatArray> {
+                  val extractor = MediaExtractor()
+                  extractor.setDataSource(file.absolutePath)
+                  var audioTrack = -1
+                  var format: MediaFormat? = null
+                  for (i in 0 until extractor.trackCount) {
+                      val f = extractor.getTrackFormat(i)
+                      val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
+                      if (mime.startsWith("audio/")) {
+                          audioTrack = i; format = f; break
+                      }
+                  }
+                  if (audioTrack < 0 || format == null) {
+                      extractor.release()
+                      throw Exception("No audio track found.")
+                  }
+                  extractor.selectTrack(audioTrack)
+                  val mime = format.getString(MediaFormat.KEY_MIME)!!
+                  val srcRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                  val srcCh = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                  val codec = MediaCodec.createDecoderByType(mime)
+                  codec.configure(format, null, null, 0)
+                  codec.start()
+
+                  val leftList = ArrayList<Float>()
+                  val rightList = ArrayList<Float>()
+                  val info = MediaCodec.BufferInfo()
+                  var eos = false
+                  while (!eos) {
+                      val inIdx = codec.dequeueInputBuffer(10_000)
+                      if (inIdx >= 0) {
+                          val buf = codec.getInputBuffer(inIdx)!!
+                          val read = extractor.readSampleData(buf, 0)
+                          if (read < 0) codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                          else { codec.queueInputBuffer(inIdx, 0, read, extractor.sampleTime, 0); extractor.advance() }
+                      }
+                      val outIdx = codec.dequeueOutputBuffer(info, 10_000)
+                      if (outIdx >= 0) {
+                          val outBuf = codec.getOutputBuffer(outIdx)!!.order(ByteOrder.LITTLE_ENDIAN)
+                          val sb = outBuf.asShortBuffer()
+                          while (sb.remaining() >= srcCh) {
+                              val l = sb.get() / 32768f
+                              val r = if (srcCh > 1) sb.get() / 32768f else l
+                              for (k in 2 until srcCh) sb.get()
+                              leftList.add(l); rightList.add(r)
+                          }
+                          codec.releaseOutputBuffer(outIdx, false)
+                          if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) eos = true
+                      }
+                  }
+                  codec.stop(); codec.release(); extractor.release()
+                  val lArr = leftList.toFloatArray(); val rArr = rightList.toFloatArray()
+                  if (srcRate == 44100) return Pair(lArr, rArr)
+                  return Pair(resample(lArr, srcRate, 44100), resample(rArr, srcRate, 44100))
+              }
+
+              private fun resample(src: FloatArray, srcRate: Int, dstRate: Int): FloatArray {
+                  val ratio = srcRate.toDouble() / dstRate
+                  val out = FloatArray((src.size / ratio).toInt())
+                  for (i in out.indices) {
+                      val p = i * ratio
+                      val idx = p.toInt().coerceIn(0, src.lastIndex)
+                      val nxt = (idx + 1).coerceIn(0, src.lastIndex)
+                      val frac = (p - idx).toFloat()
+                      out[i] = src[idx] + (src[nxt] - src[idx]) * frac
+                  }
+                  return out
+              }
+
+              private fun hannWindow(n: Int) = FloatArray(n) { i -> (0.5 * (1.0 - cos(2.0 * PI * i / n))).toFloat() }
+
+              private fun stft(sig: FloatArray, nFft: Int, hop: Int, win: FloatArray): Array<FloatArray> {
+                  val frames = ((sig.size - nFft).coerceAtLeast(0) / hop) + 1
+                  val bins = nFft / 2 + 1
+                  val out = Array(frames) { FloatArray(bins * 2) }
+                  val re = DoubleArray(nFft); val im = DoubleArray(nFft)
+                  for (f in 0 until frames) {
+                      val start = f * hop
+                      for (i in 0 until nFft) {
+                          re[i] = (if (start + i < sig.size) sig[start + i] else 0f) * win[i].toDouble()
+                          im[i] = 0.0
+                      }
+                      fft(re, im, false)
+                      for (b in 0 until bins) { out[f][b * 2] = re[b].toFloat(); out[f][b * 2 + 1] = im[b].toFloat() }
+                  }
+                  return out
+              }
+
+              private fun istft(spec: Array<FloatArray>, nFft: Int, hop: Int, win: FloatArray, len: Int): FloatArray {
+                  val out = FloatArray(len.coerceAtLeast(nFft))
+                  val norm = FloatArray(out.size)
+                  val bins = nFft / 2 + 1
+                  val re = DoubleArray(nFft); val im = DoubleArray(nFft)
+                  for (f in spec.indices) {
+                      for (b in 0 until bins) {
+                          re[b] = spec[f][b * 2].toDouble(); im[b] = spec[f][b * 2 + 1].toDouble()
+                          if (b in 1 until nFft / 2) { re[nFft - b] = re[b]; im[nFft - b] = -im[b] }
+                      }
+                      fft(re, im, true)
+                      val start = f * hop
+                      for (i in 0 until nFft) {
+                          if (start + i < out.size) { out[start + i] += re[i].toFloat() * win[i]; norm[start + i] += win[i] * win[i] }
+                      }
+                  }
+                  for (i in out.indices) out[i] = (if (norm[i] > 1e-6f) out[i] / norm[i] else out[i]).coerceIn(-1f, 1f)
+                  return out
+              }
+
+              private fun fft(re: DoubleArray, im: DoubleArray, invert: Boolean) {
+                  val n = re.size; var j = 0
+                  for (i in 1 until n) {
+                      var bit = n shr 1
+                      while ((j and bit) != 0) { j = j xor bit; bit = bit shr 1 }
+                      j = j xor bit
+                      if (i < j) { val tr = re[i]; re[i] = re[j]; re[j] = tr; val ti = im[i]; im[i] = im[j]; im[j] = ti }
+                  }
+                  var len = 2
+                  while (len <= n) {
+                      val ang = 2.0 * PI / len * if (invert) 1 else -1
+                      val wlRe = cos(ang); val wlIm = sin(ang)
+                      var i = 0
+                      while (i < n) {
+                          var wRe = 1.0; var wIm = 0.0
+                          for (k in 0 until len / 2) {
+                              val uRe = re[i + k]; val uIm = im[i + k]
+                              val vRe = re[i + k + len / 2] * wRe - im[i + k + len / 2] * wIm
+                              val vIm = re[i + k + len / 2] * wIm + im[i + k + len / 2] * wRe
+                              re[i + k] = uRe + vRe; im[i + k] = uIm + vIm
+                              re[i + k + len / 2] = uRe - vRe; im[i + k + len / 2] = uIm - vIm
+                              val nRe = wRe * wlRe - wIm * wlIm; wIm = wRe * wlIm + wIm * wlRe; wRe = nRe
+                          }
+                          i += len
+                      }
+                      len = len shl 1
+                  }
+                  if (invert) for (i in 0 until n) { re[i] /= n; im[i] /= n }
+              }
+
+              private fun writeStereoWav(file: File, l: FloatArray, r: FloatArray, rate: Int) {
+                  val n = minOf(l.size, r.size)
+                  val dataSize = n * 4
+                  val hdr = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+                      put("RIFF".toByteArray()); putInt(36 + dataSize); put("WAVE".toByteArray())
+                      put("fmt ".toByteArray()); putInt(16); putShort(1); putShort(2)
+                      putInt(rate); putInt(rate * 4); putShort(4); putShort(16)
+                      put("data".toByteArray()); putInt(dataSize)
+                  }.array()
+                  FileOutputStream(file).use { out ->
+                      out.write(hdr)
+                      val buf = ByteBuffer.allocate(dataSize).order(ByteOrder.LITTLE_ENDIAN)
+                      for (i in 0 until n) {
+                          buf.putShort((l[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort())
+                          buf.putShort((r[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort())
+                      }
+                      out.write(buf.array())
                   }
               }
           }
@@ -334,7 +586,7 @@ jobs:
               val scope = rememberCoroutineScope()
               val helper = remember { AudioMuterHelper(baseContext) }
 
-              var selectedMode by remember { mutableStateOf("vocals") } // "vocals" or "instrumental"
+              var selectedMode by remember { mutableStateOf("vocals") }
               var serverUrl by remember { mutableStateOf("http://192.168.1.10:8000") }
               var youtubeUrl by remember { mutableStateOf("") }
               var isLoading by remember { mutableStateOf(false) }
@@ -385,7 +637,6 @@ jobs:
                       verticalArrangement = Arrangement.spacedBy(16.dp),
                       horizontalAlignment = Alignment.CenterHorizontally
                   ) {
-                      // Header
                       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                           Column(modifier = Modifier.weight(1f)) {
                               Text(localizedCtx.getString(R.string.app_name), style = MaterialTheme.typography.headlineSmall)
@@ -396,7 +647,6 @@ jobs:
                           }
                       }
 
-                      // MODE SELECTOR CARD
                       Card(modifier = Modifier.fillMaxWidth()) {
                           Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                               Text(localizedCtx.getString(R.string.mode_title), style = MaterialTheme.typography.titleMedium)
@@ -439,7 +689,6 @@ jobs:
                           }
                       }
 
-                      // OFFLINE CARD
                       Card(modifier = Modifier.fillMaxWidth()) {
                           Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                               Text(localizedCtx.getString(R.string.offline_title), style = MaterialTheme.typography.titleMedium)
@@ -450,7 +699,6 @@ jobs:
                           }
                       }
 
-                      // ONLINE YOUTUBE CARD
                       Card(modifier = Modifier.fillMaxWidth()) {
                           Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                               Text(localizedCtx.getString(R.string.online_title), style = MaterialTheme.typography.titleMedium)
