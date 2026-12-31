@@ -11,6 +11,7 @@ jobs:
     steps:
       - name: Generate Project Files
         run: |
+
           mkdir -p app/src/main/java/com/example/musicmuter app/src/main/assets app/src/main/res/values app/src/main/res/values-ar app/src/main/res/xml
 
           cat << 'EOF' > settings.gradle.kts
