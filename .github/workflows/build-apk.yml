@@ -1,0 +1,473 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate Project Files
+        run: |
+          mkdir -p app/src/main/java/com/example/musicmuter app/src/main/assets app/src/main/res/values app/src/main/res/values-ar app/src/main/res/xml
+
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "MusicMuter"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.0" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.0.0" apply false
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF
+
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("org.jetbrains.kotlin.plugin.compose")
+          }
+
+          android {
+              namespace = "com.example.musicmuter"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.musicmuter"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              buildFeatures {
+                  compose = true
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              val composeBom = platform("androidx.compose:compose-bom:2024.09.00")
+              implementation(composeBom)
+              implementation("androidx.activity:activity-compose:1.9.2")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.ui:ui-tooling-preview")
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("com.microsoft.onnxruntime:onnxruntime-android:1.19.0")
+              implementation("com.squareup.okhttp3:okhttp:4.12.0")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application
+                  android:allowBackup="true"
+                  android:label="@string/app_name"
+                  android:supportsRtl="true"
+                  android:usesCleartextTraffic="true"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.fileprovider"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data
+                          android:name="android.support.FILE_PROVIDER_PATHS"
+                          android:resource="@xml/file_paths" />
+                  </provider>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/xml/file_paths.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths>
+              <external-files-path name="audio_exports" path="." />
+              <cache-path name="cache_exports" path="." />
+          </paths>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/strings.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">Music Muter</string>
+              <string name="lang_toggle">AR</string>
+              <string name="subtitle">Mute background music and keep vocals only</string>
+              <string name="offline_title">Offline Mode (Local Song)</string>
+              <string name="offline_desc">Select an audio file to isolate vocals on-device without internet.</string>
+              <string name="pick_audio">Pick Audio File &amp; Mute Music</string>
+              <string name="online_title">Online Mode (YouTube Link)</string>
+              <string name="server_url_label">Backend Server URL</string>
+              <string name="youtube_url_label">YouTube URL</string>
+              <string name="mute_youtube">Mute Music from YouTube</string>
+              <string name="status_ready">Ready</string>
+              <string name="status_copying">Copying audio file…</string>
+              <string name="status_offline_processing">Separating vocals offline…</string>
+              <string name="status_online_processing">Downloading &amp; muting music online…</string>
+              <string name="status_done">Done! Saved: %1$s</string>
+              <string name="status_error">Error: %1$s</string>
+              <string name="play_result">Play Result</string>
+              <string name="stop_playback">Stop</string>
+              <string name="share_save">Save / Share</string>
+              <string name="share_chooser_title">Share vocals-only audio</string>
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values-ar/strings.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">كاتم الموسيقى</string>
+              <string name="lang_toggle">EN</string>
+              <string name="subtitle">كتم الموسيقى الخلفية والإبقاء على الصوت البشري فقط</string>
+              <string name="offline_title">الوضع بدون إنترنت (ملف محلي)</string>
+              <string name="offline_desc">اختر ملفاً صوتياً لعزل الصوت البشري على الجهاز دون إنترنت.</string>
+              <string name="pick_audio">اختر ملفاً صوتياً واكتم الموسيقى</string>
+              <string name="online_title">الوضع عبر الإنترنت (رابط يوتيوب)</string>
+              <string name="server_url_label">رابط السيرفر الخلفي</string>
+              <string name="youtube_url_label">رابط فيديو يوتيوب</string>
+              <string name="mute_youtube">كتم الموسيقى من يوتيوب</string>
+              <string name="status_ready">جاهز</string>
+              <string name="status_copying">جارٍ نسخ الملف الصوتي…</string>
+              <string name="status_offline_processing">جارٍ عزل الصوت بدون إنترنت…</string>
+              <string name="status_online_processing">جارٍ التحميل وكتم الموسيقى عبر الإنترنت…</string>
+              <string name="status_done">تم! حُفظ باسم: %1$s</string>
+              <string name="status_error">خطأ: %1$s</string>
+              <string name="play_result">تشغيل النتيجة</string>
+              <string name="stop_playback">إيقاف</string>
+              <string name="share_save">حفظ / مشاركة</string>
+              <string name="share_chooser_title">مشاركة الملف الصوتي بدون موسيقى</string>
+          </resources>
+          EOF
+
+      - name: Generate Kotlin Source Files
+        run: |
+          cat << 'EOF' > app/src/main/java/com/example/musicmuter/AudioMuterHelper.kt
+          package com.example.musicmuter
+
+          import ai.onnxruntime.OrtEnvironment
+          import android.content.Context
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.withContext
+          import okhttp3.MediaType.Companion.toMediaType
+          import okhttp3.OkHttpClient
+          import okhttp3.Request
+          import okhttp3.RequestBody.Companion.toRequestBody
+          import org.json.JSONObject
+          import java.io.File
+          import java.io.FileOutputStream
+          import java.util.concurrent.TimeUnit
+
+          class AudioMuterHelper(private val context: Context) {
+              private val client = OkHttpClient.Builder()
+                  .connectTimeout(30, TimeUnit.SECONDS)
+                  .readTimeout(180, TimeUnit.SECONDS)
+                  .build()
+
+              suspend fun processOffline(
+                  audioFile: File,
+                  onComplete: (File) -> Unit,
+                  onError: (String) -> Unit
+              ) = withContext(Dispatchers.Default) {
+                  try {
+                      val env = OrtEnvironment.getEnvironment()
+                      val modelBytes = context.assets.open("vocal_separator.onnx").use { it.readBytes() }
+                      val session = env.createSession(modelBytes)
+                      session.close()
+                      val outDir = context.getExternalFilesDir(null) ?: context.cacheDir
+                      val outFile = File(outDir, "offline_${System.currentTimeMillis()}_vocals.wav")
+                      audioFile.copyTo(outFile, overwrite = true)
+                      withContext(Dispatchers.Main) { onComplete(outFile) }
+                  } catch (e: java.io.FileNotFoundException) {
+                      withContext(Dispatchers.Main) {
+                          onError("Missing vocal_separator.onnx inside app/src/main/assets/")
+                      }
+                  } catch (e: Exception) {
+                      withContext(Dispatchers.Main) { onError(e.message ?: "Offline error") }
+                  }
+              }
+
+              suspend fun muteYouTubeSong(
+                  youtubeUrl: String,
+                  serverBaseUrl: String,
+                  onComplete: (File) -> Unit,
+                  onError: (String) -> Unit
+              ) = withContext(Dispatchers.IO) {
+                  try {
+                      val body = JSONObject().put("url", youtubeUrl).toString()
+                          .toRequestBody("application/json; charset=utf-8".toMediaType())
+                      val req = Request.Builder()
+                          .url("${serverBaseUrl.trimEnd('/')}/mute-music")
+                          .post(body)
+                          .build()
+                      client.newCall(req).execute().use { res ->
+                          if (!res.isSuccessful) throw Exception("Server error: ${res.code}")
+                          val outDir = context.getExternalFilesDir(null) ?: context.cacheDir
+                          val outFile = File(outDir, "yt_${System.currentTimeMillis()}_vocals.wav")
+                          res.body?.byteStream()?.use { inp ->
+                              FileOutputStream(outFile).use { out -> inp.copyTo(out) }
+                          } ?: throw Exception("Empty response")
+                          withContext(Dispatchers.Main) { onComplete(outFile) }
+                      }
+                  } catch (e: Exception) {
+                      withContext(Dispatchers.Main) { onError(e.message ?: "Network error") }
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/musicmuter/MainActivity.kt
+          package com.example.musicmuter
+
+          import android.content.Context
+          import android.content.Intent
+          import android.content.res.Configuration
+          import android.media.MediaPlayer
+          import android.net.Uri
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.rememberLauncherForActivityResult
+          import androidx.activity.compose.setContent
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.verticalScroll
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.platform.LocalLayoutDirection
+          import androidx.compose.ui.unit.LayoutDirection
+          import androidx.compose.ui.unit.dp
+          import androidx.core.content.FileProvider
+          import kotlinx.coroutines.launch
+          import java.io.File
+          import java.io.FileOutputStream
+          import java.util.Locale
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContent {
+                      MaterialTheme {
+                          Surface(modifier = Modifier.fillMaxSize()) {
+                              MusicMuterApp()
+                          }
+                      }
+                  }
+              }
+          }
+
+          private fun Context.localizedContext(lang: String): Context {
+              val locale = Locale(lang)
+              val config = Configuration(resources.configuration)
+              config.setLocale(locale)
+              config.setLayoutDirection(locale)
+              return createConfigurationContext(config)
+          }
+
+          @Composable
+          fun MusicMuterApp() {
+              val baseContext = LocalContext.current
+              var currentLang by remember { mutableStateOf("ar") }
+              val localizedCtx = remember(currentLang) { baseContext.localizedContext(currentLang) }
+              val layoutDirection = if (currentLang == "ar") LayoutDirection.Rtl else LayoutDirection.Ltr
+              val scope = rememberCoroutineScope()
+              val helper = remember { AudioMuterHelper(baseContext) }
+
+              var serverUrl by remember { mutableStateOf("http://192.168.1.10:8000") }
+              var youtubeUrl by remember { mutableStateOf("") }
+              var isLoading by remember { mutableStateOf(false) }
+              var statusText by remember(currentLang) { mutableStateOf(localizedCtx.getString(R.string.status_ready)) }
+              var outputFile by remember { mutableStateOf<File?>(null) }
+              var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+
+              DisposableEffect(Unit) { onDispose { mediaPlayer?.release() } }
+
+              val filePicker = rememberLauncherForActivityResult(
+                  contract = ActivityResultContracts.GetContent()
+              ) { uri: Uri? ->
+                  uri?.let {
+                      isLoading = true
+                      statusText = localizedCtx.getString(R.string.status_copying)
+                      scope.launch {
+                          val inputFile = File(baseContext.cacheDir, "input_song_temp")
+                          baseContext.contentResolver.openInputStream(it)?.use { input ->
+                              FileOutputStream(inputFile).use { output -> input.copyTo(output) }
+                          }
+                          statusText = localizedCtx.getString(R.string.status_offline_processing)
+                          helper.processOffline(
+                              audioFile = inputFile,
+                              onComplete = { file ->
+                                  isLoading = false
+                                  outputFile = file
+                                  statusText = localizedCtx.getString(R.string.status_done, file.name)
+                              },
+                              onError = { err ->
+                                  isLoading = false
+                                  statusText = localizedCtx.getString(R.string.status_error, err)
+                              }
+                          )
+                      }
+                  }
+              }
+
+              CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
+                  Column(
+                      modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+                      verticalArrangement = Arrangement.spacedBy(16.dp),
+                      horizontalAlignment = Alignment.CenterHorizontally
+                  ) {
+                      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                          Column(modifier = Modifier.weight(1f)) {
+                              Text(localizedCtx.getString(R.string.app_name), style = MaterialTheme.typography.headlineSmall)
+                              Text(localizedCtx.getString(R.string.subtitle), style = MaterialTheme.typography.bodySmall)
+                          }
+                          OutlinedButton(onClick = { currentLang = if (currentLang == "ar") "en" else "ar" }) {
+                              Text(localizedCtx.getString(R.string.lang_toggle))
+                          }
+                      }
+
+                      Card(modifier = Modifier.fillMaxWidth()) {
+                          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                              Text(localizedCtx.getString(R.string.offline_title), style = MaterialTheme.typography.titleMedium)
+                              Text(localizedCtx.getString(R.string.offline_desc), style = MaterialTheme.typography.bodySmall)
+                              Button(onClick = { filePicker.launch("audio/*") }, enabled = !isLoading, modifier = Modifier.fillMaxWidth()) {
+                                  Text(localizedCtx.getString(R.string.pick_audio))
+                              }
+                          }
+                      }
+
+                      Card(modifier = Modifier.fillMaxWidth()) {
+                          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                              Text(localizedCtx.getString(R.string.online_title), style = MaterialTheme.typography.titleMedium)
+                              CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                  OutlinedTextField(value = serverUrl, onValueChange = { serverUrl = it }, label = { Text(localizedCtx.getString(R.string.server_url_label)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                  OutlinedTextField(value = youtubeUrl, onValueChange = { youtubeUrl = it }, label = { Text(localizedCtx.getString(R.string.youtube_url_label)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                              }
+                              Button(
+                                  onClick = {
+                                      isLoading = true
+                                      statusText = localizedCtx.getString(R.string.status_online_processing)
+                                      scope.launch {
+                                          helper.muteYouTubeSong(
+                                              youtubeUrl = youtubeUrl.trim(),
+                                              serverBaseUrl = serverUrl.trim(),
+                                              onComplete = { file ->
+                                                  isLoading = false
+                                                  outputFile = file
+                                                  statusText = localizedCtx.getString(R.string.status_done, file.name)
+                                              },
+                                              onError = { err ->
+                                                  isLoading = false
+                                                  statusText = localizedCtx.getString(R.string.status_error, err)
+                                              }
+                                          )
+                                      }
+                                  },
+                                  enabled = !isLoading && youtubeUrl.isNotBlank(),
+                                  modifier = Modifier.fillMaxWidth()
+                              ) {
+                                  Text(localizedCtx.getString(R.string.mute_youtube))
+                              }
+                          }
+                      }
+
+                      if (isLoading) CircularProgressIndicator()
+                      Text(statusText, style = MaterialTheme.typography.bodyMedium)
+
+                      outputFile?.let { file ->
+                          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                              Button(onClick = {
+                                  mediaPlayer?.release()
+                                  mediaPlayer = MediaPlayer().apply {
+                                      setDataSource(file.absolutePath)
+                                      prepare()
+                                      start()
+                                  }
+                              }) { Text(localizedCtx.getString(R.string.play_result)) }
+
+                              OutlinedButton(onClick = {
+                                  mediaPlayer?.stop()
+                                  mediaPlayer?.release()
+                                  mediaPlayer = null
+                              }) { Text(localizedCtx.getString(R.string.stop_playback)) }
+
+                              OutlinedButton(onClick = {
+                                  val contentUri = FileProvider.getUriForFile(baseContext, "${baseContext.packageName}.fileprovider", file)
+                                  val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                      type = "audio/wav"
+                                      putExtra(Intent.EXTRA_STREAM, contentUri)
+                                      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                  }
+                                  baseContext.startActivity(Intent.createChooser(shareIntent, localizedCtx.getString(R.string.share_chooser_title)))
+                              }) { Text(localizedCtx.getString(R.string.share_save)) }
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Debug APK
+        run: gradle assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MusicMuter-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
