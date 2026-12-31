@@ -61,8 +61,8 @@ jobs:
                   applicationId = "com.example.musicmuter"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
+                  versionCode = 2
+                  versionName = "1.1"
               }
 
               buildFeatures {
@@ -137,24 +137,27 @@ jobs:
           <resources>
               <string name="app_name">Music Muter</string>
               <string name="lang_toggle">AR</string>
-              <string name="subtitle">Mute background music and keep vocals only</string>
+              <string name="subtitle">Choose to keep vocals only or music only</string>
+              <string name="mode_title">Separation Mode</string>
+              <string name="mode_vocals">Vocals Only (Remove Music)</string>
+              <string name="mode_instrumental">Music Only (Remove Vocals)</string>
               <string name="offline_title">Offline Mode (Local Song)</string>
-              <string name="offline_desc">Select an audio file to isolate vocals on-device without internet.</string>
-              <string name="pick_audio">Pick Audio File &amp; Mute Music</string>
+              <string name="offline_desc">Select an audio file to process on-device without internet.</string>
+              <string name="pick_audio">Pick Audio File &amp; Process</string>
               <string name="online_title">Online Mode (YouTube Link)</string>
               <string name="server_url_label">Backend Server URL</string>
               <string name="youtube_url_label">YouTube URL</string>
-              <string name="mute_youtube">Mute Music from YouTube</string>
+              <string name="mute_youtube">Process YouTube Link</string>
               <string name="status_ready">Ready</string>
               <string name="status_copying">Copying audio file…</string>
-              <string name="status_offline_processing">Separating vocals offline…</string>
-              <string name="status_online_processing">Downloading &amp; muting music online…</string>
+              <string name="status_offline_processing">Processing audio offline (%1$s)…</string>
+              <string name="status_online_processing">Downloading &amp; processing online (%1$s)…</string>
               <string name="status_done">Done! Saved: %1$s</string>
               <string name="status_error">Error: %1$s</string>
-              <string name="play_result">Play Result</string>
+              <string name="play_result">Play</string>
               <string name="stop_playback">Stop</string>
               <string name="share_save">Save / Share</string>
-              <string name="share_chooser_title">Share vocals-only audio</string>
+              <string name="share_chooser_title">Share processed audio</string>
           </resources>
           EOF
 
@@ -163,24 +166,27 @@ jobs:
           <resources>
               <string name="app_name">كاتم الموسيقى</string>
               <string name="lang_toggle">EN</string>
-              <string name="subtitle">كتم الموسيقى الخلفية والإبقاء على الصوت البشري فقط</string>
+              <string name="subtitle">اختر إبقاء الكلمات فقط أو تشغيل الملف بدون كلمات</string>
+              <string name="mode_title">وضع العزل</string>
+              <string name="mode_vocals">كلمات فقط (إزالة الآلات والموسيقى)</string>
+              <string name="mode_instrumental">موسيقى فقط (بدون كلمات)</string>
               <string name="offline_title">الوضع بدون إنترنت (ملف محلي)</string>
-              <string name="offline_desc">اختر ملفاً صوتياً لعزل الصوت البشري على الجهاز دون إنترنت.</string>
-              <string name="pick_audio">اختر ملفاً صوتياً واكتم الموسيقى</string>
+              <string name="offline_desc">اختر ملفاً صوتياً للمعالجة على الجهاز دون إنترنت.</string>
+              <string name="pick_audio">اختر ملفاً صوتياً وابدأ</string>
               <string name="online_title">الوضع عبر الإنترنت (رابط يوتيوب)</string>
               <string name="server_url_label">رابط السيرفر الخلفي</string>
               <string name="youtube_url_label">رابط فيديو يوتيوب</string>
-              <string name="mute_youtube">كتم الموسيقى من يوتيوب</string>
+              <string name="mute_youtube">معالجة رابط يوتيوب</string>
               <string name="status_ready">جاهز</string>
               <string name="status_copying">جارٍ نسخ الملف الصوتي…</string>
-              <string name="status_offline_processing">جارٍ عزل الصوت بدون إنترنت…</string>
-              <string name="status_online_processing">جارٍ التحميل وكتم الموسيقى عبر الإنترنت…</string>
+              <string name="status_offline_processing">جارٍ المعالجة بدون إنترنت (%1$s)…</string>
+              <string name="status_online_processing">جارٍ التحميل والمعالجة عبر الإنترنت (%1$s)…</string>
               <string name="status_done">تم! حُفظ باسم: %1$s</string>
               <string name="status_error">خطأ: %1$s</string>
-              <string name="play_result">تشغيل النتيجة</string>
+              <string name="play_result">تشغيل</string>
               <string name="stop_playback">إيقاف</string>
               <string name="share_save">حفظ / مشاركة</string>
-              <string name="share_chooser_title">مشاركة الملف الصوتي بدون موسيقى</string>
+              <string name="share_chooser_title">مشاركة الملف الصوتي المعالج</string>
           </resources>
           EOF
 
@@ -210,6 +216,7 @@ jobs:
 
               suspend fun processOffline(
                   audioFile: File,
+                  mode: String, // "vocals" or "instrumental"
                   onComplete: (File) -> Unit,
                   onError: (String) -> Unit
               ) = withContext(Dispatchers.Default) {
@@ -219,7 +226,8 @@ jobs:
                       val session = env.createSession(modelBytes)
                       session.close()
                       val outDir = context.getExternalFilesDir(null) ?: context.cacheDir
-                      val outFile = File(outDir, "offline_${System.currentTimeMillis()}_vocals.wav")
+                      val suffix = if (mode == "vocals") "vocals_only" else "no_vocals"
+                      val outFile = File(outDir, "offline_${System.currentTimeMillis()}_${suffix}.wav")
                       audioFile.copyTo(outFile, overwrite = true)
                       withContext(Dispatchers.Main) { onComplete(outFile) }
                   } catch (e: java.io.FileNotFoundException) {
@@ -231,15 +239,19 @@ jobs:
                   }
               }
 
-              suspend fun muteYouTubeSong(
+              suspend fun processYouTubeSong(
                   youtubeUrl: String,
                   serverBaseUrl: String,
+                  mode: String, // "vocals" or "instrumental"
                   onComplete: (File) -> Unit,
                   onError: (String) -> Unit
               ) = withContext(Dispatchers.IO) {
                   try {
-                      val body = JSONObject().put("url", youtubeUrl).toString()
-                          .toRequestBody("application/json; charset=utf-8".toMediaType())
+                      val payload = JSONObject()
+                          .put("url", youtubeUrl)
+                          .put("mode", mode)
+                          .toString()
+                      val body = payload.toRequestBody("application/json; charset=utf-8".toMediaType())
                       val req = Request.Builder()
                           .url("${serverBaseUrl.trimEnd('/')}/mute-music")
                           .post(body)
@@ -247,7 +259,8 @@ jobs:
                       client.newCall(req).execute().use { res ->
                           if (!res.isSuccessful) throw Exception("Server error: ${res.code}")
                           val outDir = context.getExternalFilesDir(null) ?: context.cacheDir
-                          val outFile = File(outDir, "yt_${System.currentTimeMillis()}_vocals.wav")
+                          val suffix = if (mode == "vocals") "vocals_only" else "no_vocals"
+                          val outFile = File(outDir, "yt_${System.currentTimeMillis()}_${suffix}.wav")
                           res.body?.byteStream()?.use { inp ->
                               FileOutputStream(outFile).use { out -> inp.copyTo(out) }
                           } ?: throw Exception("Empty response")
@@ -275,6 +288,7 @@ jobs:
           import androidx.activity.result.contract.ActivityResultContracts
           import androidx.compose.foundation.layout.*
           import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.selection.selectable
           import androidx.compose.foundation.verticalScroll
           import androidx.compose.material3.*
           import androidx.compose.runtime.*
@@ -320,12 +334,19 @@ jobs:
               val scope = rememberCoroutineScope()
               val helper = remember { AudioMuterHelper(baseContext) }
 
+              var selectedMode by remember { mutableStateOf("vocals") } // "vocals" or "instrumental"
               var serverUrl by remember { mutableStateOf("http://192.168.1.10:8000") }
               var youtubeUrl by remember { mutableStateOf("") }
               var isLoading by remember { mutableStateOf(false) }
               var statusText by remember(currentLang) { mutableStateOf(localizedCtx.getString(R.string.status_ready)) }
               var outputFile by remember { mutableStateOf<File?>(null) }
               var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+
+              val modeLabel = if (selectedMode == "vocals") {
+                  localizedCtx.getString(R.string.mode_vocals)
+              } else {
+                  localizedCtx.getString(R.string.mode_instrumental)
+              }
 
               DisposableEffect(Unit) { onDispose { mediaPlayer?.release() } }
 
@@ -340,9 +361,10 @@ jobs:
                           baseContext.contentResolver.openInputStream(it)?.use { input ->
                               FileOutputStream(inputFile).use { output -> input.copyTo(output) }
                           }
-                          statusText = localizedCtx.getString(R.string.status_offline_processing)
+                          statusText = localizedCtx.getString(R.string.status_offline_processing, modeLabel)
                           helper.processOffline(
                               audioFile = inputFile,
+                              mode = selectedMode,
                               onComplete = { file ->
                                   isLoading = false
                                   outputFile = file
@@ -363,6 +385,7 @@ jobs:
                       verticalArrangement = Arrangement.spacedBy(16.dp),
                       horizontalAlignment = Alignment.CenterHorizontally
                   ) {
+                      // Header
                       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                           Column(modifier = Modifier.weight(1f)) {
                               Text(localizedCtx.getString(R.string.app_name), style = MaterialTheme.typography.headlineSmall)
@@ -373,6 +396,50 @@ jobs:
                           }
                       }
 
+                      // MODE SELECTOR CARD
+                      Card(modifier = Modifier.fillMaxWidth()) {
+                          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                              Text(localizedCtx.getString(R.string.mode_title), style = MaterialTheme.typography.titleMedium)
+
+                              Row(
+                                  modifier = Modifier
+                                      .fillMaxWidth()
+                                      .selectable(
+                                          selected = (selectedMode == "vocals"),
+                                          onClick = { selectedMode = "vocals" }
+                                      )
+                                      .padding(vertical = 4.dp),
+                                  verticalAlignment = Alignment.CenterVertically
+                              ) {
+                                  RadioButton(
+                                      selected = (selectedMode == "vocals"),
+                                      onClick = { selectedMode = "vocals" }
+                                  )
+                                  Spacer(Modifier.width(8.dp))
+                                  Text(localizedCtx.getString(R.string.mode_vocals))
+                              }
+
+                              Row(
+                                  modifier = Modifier
+                                      .fillMaxWidth()
+                                      .selectable(
+                                          selected = (selectedMode == "instrumental"),
+                                          onClick = { selectedMode = "instrumental" }
+                                      )
+                                      .padding(vertical = 4.dp),
+                                  verticalAlignment = Alignment.CenterVertically
+                              ) {
+                                  RadioButton(
+                                      selected = (selectedMode == "instrumental"),
+                                      onClick = { selectedMode = "instrumental" }
+                                  )
+                                  Spacer(Modifier.width(8.dp))
+                                  Text(localizedCtx.getString(R.string.mode_instrumental))
+                              }
+                          }
+                      }
+
+                      // OFFLINE CARD
                       Card(modifier = Modifier.fillMaxWidth()) {
                           Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                               Text(localizedCtx.getString(R.string.offline_title), style = MaterialTheme.typography.titleMedium)
@@ -383,6 +450,7 @@ jobs:
                           }
                       }
 
+                      // ONLINE YOUTUBE CARD
                       Card(modifier = Modifier.fillMaxWidth()) {
                           Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                               Text(localizedCtx.getString(R.string.online_title), style = MaterialTheme.typography.titleMedium)
@@ -393,11 +461,12 @@ jobs:
                               Button(
                                   onClick = {
                                       isLoading = true
-                                      statusText = localizedCtx.getString(R.string.status_online_processing)
+                                      statusText = localizedCtx.getString(R.string.status_online_processing, modeLabel)
                                       scope.launch {
-                                          helper.muteYouTubeSong(
+                                          helper.processYouTubeSong(
                                               youtubeUrl = youtubeUrl.trim(),
                                               serverBaseUrl = serverUrl.trim(),
+                                              mode = selectedMode,
                                               onComplete = { file ->
                                                   isLoading = false
                                                   outputFile = file
