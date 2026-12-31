@@ -1,3 +1,8 @@
+      - name: Download ONNX Model
+        run: |
+          mkdir -p app/src/main/assets
+          curl -L -o app/src/main/assets/vocal_separator.onnx "https://huggingface.co/Acapellas/Kim_Vocal_2.onnx/resolve/main/Kim_Vocal_2.onnx?download=true"
+          ls -lh app/src/main/assets/vocal_separator.onnx
 name: Build Android APK
 
 on:
