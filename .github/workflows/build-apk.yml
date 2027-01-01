@@ -61,8 +61,8 @@ jobs:
                   applicationId = "com.example.musicmuter"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 3
-                  versionName = "1.2"
+                  versionCode = 4
+                  versionName = "1.3"
               }
 
               buildFeatures {
@@ -99,6 +99,7 @@ jobs:
               <uses-permission android:name="android.permission.INTERNET" />
               <application
                   android:allowBackup="true"
+                  android:largeHeap="true"
                   android:label="@string/app_name"
                   android:supportsRtl="true"
                   android:usesCleartextTraffic="true"
@@ -142,7 +143,7 @@ jobs:
               <string name="mode_vocals">Vocals Only (Remove Music)</string>
               <string name="mode_instrumental">Music Only (Remove Vocals)</string>
               <string name="offline_title">Offline Mode (Local Song)</string>
-              <string name="offline_desc">Select an audio file to process on-device without internet.</string>
+              <string name="offline_desc">Select an audio file (first 45s processed to save RAM).</string>
               <string name="pick_audio">Pick Audio File &amp; Process</string>
               <string name="online_title">Online Mode (YouTube Link)</string>
               <string name="server_url_label">Backend Server URL</string>
@@ -171,7 +172,7 @@ jobs:
               <string name="mode_vocals">كلمات فقط (إزالة الآلات والموسيقى)</string>
               <string name="mode_instrumental">موسيقى فقط (بدون كلمات)</string>
               <string name="offline_title">الوضع بدون إنترنت (ملف محلي)</string>
-              <string name="offline_desc">اختر ملفاً صوتياً للمعالجة على الجهاز دون إنترنت.</string>
+              <string name="offline_desc">اختر ملفاً صوتياً (يعالج أول 45 ثانية لتوفير الذاكرة ومنع الإغلاق).</string>
               <string name="pick_audio">اختر ملفاً صوتياً وابدأ</string>
               <string name="online_title">الوضع عبر الإنترنت (رابط يوتيوب)</string>
               <string name="server_url_label">رابط السيرفر الخلفي</string>
@@ -197,6 +198,7 @@ jobs:
 
           import ai.onnxruntime.OnnxTensor
           import ai.onnxruntime.OrtEnvironment
+          import ai.onnxruntime.OrtSession
           import ai.onnxruntime.TensorInfo
           import android.content.Context
           import android.media.MediaCodec
@@ -221,9 +223,20 @@ jobs:
 
           class AudioMuterHelper(private val context: Context) {
               private val client = OkHttpClient.Builder()
-                  .connectTimeout(30, TimeUnit.SECONDS)
+                  .connectTimeout(25, TimeUnit.SECONDS)
                   .readTimeout(180, TimeUnit.SECONDS)
                   .build()
+
+              // Copy ONNX model from assets to cacheDir so ORT memory-maps it instead of loading 67MB into Java heap
+              private fun getModelFile(assetName: String = "vocal_separator.onnx"): File {
+                  val outFile = File(context.cacheDir, assetName)
+                  if (!outFile.exists() || outFile.length() == 0L) {
+                      context.assets.open(assetName).use { inp ->
+                          FileOutputStream(outFile).use { out -> inp.copyTo(out) }
+                      }
+                  }
+                  return outFile
+              }
 
               suspend fun processOffline(
                   audioFile: File,
@@ -231,105 +244,117 @@ jobs:
                   onComplete: (File) -> Unit,
                   onError: (String) -> Unit
               ) = withContext(Dispatchers.Default) {
+                  var session: OrtSession? = null
                   try {
+                      val modelFile = getModelFile("vocal_separator.onnx")
                       val env = OrtEnvironment.getEnvironment()
-                      val modelBytes = context.assets.open("vocal_separator.onnx").use { it.readBytes() }
-                      val session = env.createSession(modelBytes)
+                      val opts = OrtSession.SessionOptions().apply {
+                          setIntraOpNumThreads(2)
+                          setMemoryPatternOptimization(false)
+                      }
+                      session = env.createSession(modelFile.absolutePath, opts)
 
-                      try {
-                          val (origLeft, origRight) = decodeToStereo44100(audioFile)
-                          val totalLen = minOf(origLeft.size, origRight.size)
-                          if (totalLen < 4096) throw Exception("Audio file is too short or unreadable.")
+                      // Cap offline decode to first 45 seconds at 44.1kHz to keep RAM low
+                      val (origLeft, origRight) = decodeToStereo44100(audioFile, maxSeconds = 45)
+                      val totalLen = minOf(origLeft.size, origRight.size)
+                      if (totalLen < 4096) {
+                          throw Exception("الملف الصوتي قصير جداً أو غير قابل للقراءة.")
+                      }
 
-                          val nFft = 2048
-                          val hop = 512
-                          val window = hannWindow(nFft)
+                      val nFft = 2048
+                      val hop = 512
+                      val window = hannWindow(nFft)
 
-                          val stftL = stft(origLeft, nFft, hop, window)
-                          val stftR = stft(origRight, nFft, hop, window)
-                          val numFrames = stftL.size
-                          val numBins = nFft / 2 + 1
+                      val stftL = stft(origLeft, nFft, hop, window)
+                      val stftR = stft(origRight, nFft, hop, window)
+                      val numFrames = stftL.size
+                      val numBins = nFft / 2 + 1
 
-                          val inputName = session.inputNames.first()
-                          val inputInfo = session.inputInfo[inputName]?.info as? TensorInfo
-                          val expectedShape = inputInfo?.shape ?: longArrayOf(1, 4, numBins.toLong(), numFrames.toLong())
+                      val inputName = session.inputNames.first()
+                      val inputInfo = session.inputInfo[inputName]?.info as? TensorInfo
+                      val expectedShape = inputInfo?.shape ?: longArrayOf(1, 4, numBins.toLong(), 256L)
 
-                          val targetBins = if (expectedShape.size == 4 && expectedShape[2] > 0) expectedShape[2].toInt() else numBins
-                          val targetFrames = if (expectedShape.size == 4 && expectedShape[3] > 0) expectedShape[3].toInt() else 256
+                      val targetBins = if (expectedShape.size == 4 && expectedShape[2] > 0) expectedShape[2].toInt() else numBins
+                      val targetFrames = if (expectedShape.size == 4 && expectedShape[3] > 0) expectedShape[3].toInt() else 256
 
-                          val vocalSpecL = Array(numFrames) { FloatArray(numBins * 2) }
-                          val vocalSpecR = Array(numFrames) { FloatArray(numBins * 2) }
+                      val vocalSpecL = Array(numFrames) { FloatArray(numBins * 2) }
+                      val vocalSpecR = Array(numFrames) { FloatArray(numBins * 2) }
 
-                          var startFrame = 0
-                          while (startFrame < numFrames) {
-                              val inputArr = FloatArray(1 * 4 * targetBins * targetFrames)
-                              for (t in 0 until targetFrames) {
-                                  val f = startFrame + t
-                                  if (f >= numFrames) break
-                                  val binsToCopy = minOf(targetBins, numBins)
-                                  for (b in 0 until binsToCopy) {
-                                      val idx = b * targetFrames + t
-                                      inputArr[0 * targetBins * targetFrames + idx] = stftL[f][b * 2]
-                                      inputArr[1 * targetBins * targetFrames + idx] = stftL[f][b * 2 + 1]
-                                      inputArr[2 * targetBins * targetFrames + idx] = stftR[f][b * 2]
-                                      inputArr[3 * targetBins * targetFrames + idx] = stftR[f][b * 2 + 1]
-                                  }
+                      var startFrame = 0
+                      val inputArr = FloatArray(1 * 4 * targetBins * targetFrames)
+                      val chunkShape = longArrayOf(1, 4, targetBins.toLong(), targetFrames.toLong())
+
+                      while (startFrame < numFrames) {
+                          inputArr.fill(0f)
+                          for (t in 0 until targetFrames) {
+                              val f = startFrame + t
+                              if (f >= numFrames) break
+                              val binsToCopy = minOf(targetBins, numBins)
+                              for (b in 0 until binsToCopy) {
+                                  val idx = b * targetFrames + t
+                                  inputArr[0 * targetBins * targetFrames + idx] = stftL[f][b * 2]
+                                  inputArr[1 * targetBins * targetFrames + idx] = stftL[f][b * 2 + 1]
+                                  inputArr[2 * targetBins * targetFrames + idx] = stftR[f][b * 2]
+                                  inputArr[3 * targetBins * targetFrames + idx] = stftR[f][b * 2 + 1]
                               }
-
-                              val tensor = OnnxTensor.createTensor(
-                                  env,
-                                  FloatBuffer.wrap(inputArr),
-                                  longArrayOf(1, 4, targetBins.toLong(), targetFrames.toLong())
-                              )
-                              val res = session.run(mapOf(inputName to tensor))
-                              @Suppress("UNCHECKED_CAST")
-                              val output = res[0].value as Array<Array<Array<FloatArray>>>
-
-                              for (t in 0 until targetFrames) {
-                                  val f = startFrame + t
-                                  if (f >= numFrames) break
-                                  val binsToCopy = minOf(targetBins, numBins)
-                                  for (b in 0 until binsToCopy) {
-                                      vocalSpecL[f][b * 2] = output[0][0][b][t]
-                                      vocalSpecL[f][b * 2 + 1] = output[0][1][b][t]
-                                      vocalSpecR[f][b * 2] = output[0][2][b][t]
-                                      vocalSpecR[f][b * 2 + 1] = output[0][3][b][t]
-                                  }
-                              }
-
-                              tensor.close()
-                              res.close()
-                              startFrame += targetFrames
                           }
 
-                          val vocL = istft(vocalSpecL, nFft, hop, window, totalLen)
-                          val vocR = istft(vocalSpecR, nFft, hop, window, totalLen)
+                          val tensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(inputArr), chunkShape)
+                          val res = session.run(mapOf(inputName to tensor))
+                          @Suppress("UNCHECKED_CAST")
+                          val output = res[0].value as Array<Array<Array<FloatArray>>>
 
-                          val outL: FloatArray
-                          val outR: FloatArray
-                          if (mode == "vocals") {
-                              outL = vocL
-                              outR = vocR
-                          } else {
-                              outL = FloatArray(totalLen) { i -> (origLeft[i] - vocL[i]).coerceIn(-1f, 1f) }
-                              outR = FloatArray(totalLen) { i -> (origRight[i] - vocR[i]).coerceIn(-1f, 1f) }
+                          for (t in 0 until targetFrames) {
+                              val f = startFrame + t
+                              if (f >= numFrames) break
+                              val binsToCopy = minOf(targetBins, numBins)
+                              for (b in 0 until binsToCopy) {
+                                  vocalSpecL[f][b * 2] = output[0][0][b][t]
+                                  vocalSpecL[f][b * 2 + 1] = output[0][1][b][t]
+                                  vocalSpecR[f][b * 2] = output[0][2][b][t]
+                                  vocalSpecR[f][b * 2 + 1] = output[0][3][b][t]
+                              }
                           }
 
-                          val outDir = context.getExternalFilesDir(null) ?: context.cacheDir
-                          val suffix = if (mode == "vocals") "vocals_only" else "no_vocals"
-                          val outFile = File(outDir, "offline_${System.currentTimeMillis()}_${suffix}.wav")
-                          writeStereoWav(outFile, outL, outR, 44100)
+                          tensor.close()
+                          res.close()
+                          startFrame += targetFrames
+                      }
 
-                          withContext(Dispatchers.Main) { onComplete(outFile) }
-                      } finally {
-                          session.close()
+                      val vocL = istft(vocalSpecL, nFft, hop, window, totalLen)
+                      val vocR = istft(vocalSpecR, nFft, hop, window, totalLen)
+
+                      val outL: FloatArray
+                      val outR: FloatArray
+                      if (mode == "vocals") {
+                          outL = vocL
+                          outR = vocR
+                      } else {
+                          outL = FloatArray(totalLen) { i -> (origLeft[i] - vocL[i]).coerceIn(-1f, 1f) }
+                          outR = FloatArray(totalLen) { i -> (origRight[i] - vocR[i]).coerceIn(-1f, 1f) }
+                      }
+
+                      val outDir = context.getExternalFilesDir(null) ?: context.cacheDir
+                      val suffix = if (mode == "vocals") "vocals_only" else "no_vocals"
+                      val outFile = File(outDir, "offline_${System.currentTimeMillis()}_${suffix}.wav")
+                      writeStereoWav(outFile, outL, outR, 44100)
+
+                      withContext(Dispatchers.Main) { onComplete(outFile) }
+                  } catch (e: OutOfMemoryError) {
+                      System.gc()
+                      withContext(Dispatchers.Main) {
+                          onError("نفدت ذاكرة الهاتف (RAM) أثناء المعالجة. أغلق التطبيقات الأخرى أو استخدم مقطعاً أقصر.")
                       }
                   } catch (e: java.io.FileNotFoundException) {
                       withContext(Dispatchers.Main) {
-                          onError("Missing vocal_separator.onnx inside app/src/main/assets/")
+                          onError("ملف النموذج vocal_separator.onnx غير موجود داخل app/src/main/assets/")
                       }
-                  } catch (e: Exception) {
-                      withContext(Dispatchers.Main) { onError(e.message ?: "Offline error") }
+                  } catch (t: Throwable) {
+                      withContext(Dispatchers.Main) {
+                          onError("${t.javaClass.simpleName}: ${t.message ?: "حدث خطأ غير متوقع"}")
+                      }
+                  } finally {
+                      try { session?.close() } catch (_: Throwable) {}
                   }
               }
 
@@ -341,31 +366,41 @@ jobs:
                   onError: (String) -> Unit
               ) = withContext(Dispatchers.IO) {
                   try {
+                      val cleanServer = serverBaseUrl.trim().trimEnd('/')
+                      if (cleanServer.isBlank() || cleanServer == "http://192.168.1.10:8000") {
+                          throw Exception("أدخل رابط سيرفر حقيقي يعمل في الأعلى بدلاً من العنوان التجريبي 192.168.1.10:8000")
+                      }
+                      if (!cleanServer.startsWith("http://") && !cleanServer.startsWith("https://")) {
+                          throw Exception("يجب أن يبدأ رابط السيرفر بـ http:// أو https://")
+                      }
+
                       val payload = JSONObject()
-                          .put("url", youtubeUrl)
+                          .put("url", youtubeUrl.trim())
                           .put("mode", mode)
                           .toString()
                       val body = payload.toRequestBody("application/json; charset=utf-8".toMediaType())
                       val req = Request.Builder()
-                          .url("${serverBaseUrl.trimEnd('/')}/mute-music")
+                          .url("$cleanServer/mute-music")
                           .post(body)
                           .build()
                       client.newCall(req).execute().use { res ->
-                          if (!res.isSuccessful) throw Exception("Server error: ${res.code}")
+                          if (!res.isSuccessful) throw Exception("خطأ من السيرفر (${res.code}): ${res.message}")
                           val outDir = context.getExternalFilesDir(null) ?: context.cacheDir
                           val suffix = if (mode == "vocals") "vocals_only" else "no_vocals"
                           val outFile = File(outDir, "yt_${System.currentTimeMillis()}_${suffix}.wav")
                           res.body?.byteStream()?.use { inp ->
                               FileOutputStream(outFile).use { out -> inp.copyTo(out) }
-                          } ?: throw Exception("Empty response")
+                          } ?: throw Exception("استجابة فارغة من السيرفر")
                           withContext(Dispatchers.Main) { onComplete(outFile) }
                       }
-                  } catch (e: Exception) {
-                      withContext(Dispatchers.Main) { onError(e.message ?: "Network error") }
+                  } catch (t: Throwable) {
+                      withContext(Dispatchers.Main) {
+                          onError("${t.javaClass.simpleName}: ${t.message ?: "تعذر الاتصال بالسيرفر"}")
+                      }
                   }
               }
 
-              private fun decodeToStereo44100(file: File): Pair<FloatArray, FloatArray> {
+              private fun decodeToStereo44100(file: File, maxSeconds: Int = 45): Pair<FloatArray, FloatArray> {
                   val extractor = MediaExtractor()
                   extractor.setDataSource(file.absolutePath)
                   var audioTrack = -1
@@ -379,21 +414,22 @@ jobs:
                   }
                   if (audioTrack < 0 || format == null) {
                       extractor.release()
-                      throw Exception("No audio track found.")
+                      throw Exception("لا يوجد مسار صوتي داخل الملف.")
                   }
                   extractor.selectTrack(audioTrack)
                   val mime = format.getString(MediaFormat.KEY_MIME)!!
                   val srcRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                   val srcCh = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                  val maxSrcSamples = srcRate * maxSeconds
                   val codec = MediaCodec.createDecoderByType(mime)
                   codec.configure(format, null, null, 0)
                   codec.start()
 
-                  val leftList = ArrayList<Float>()
-                  val rightList = ArrayList<Float>()
+                  val leftList = ArrayList<Float>(minOf(maxSrcSamples, srcRate * 10))
+                  val rightList = ArrayList<Float>(minOf(maxSrcSamples, srcRate * 10))
                   val info = MediaCodec.BufferInfo()
                   var eos = false
-                  while (!eos) {
+                  while (!eos && leftList.size < maxSrcSamples) {
                       val inIdx = codec.dequeueInputBuffer(10_000)
                       if (inIdx >= 0) {
                           val buf = codec.getInputBuffer(inIdx)!!
@@ -405,7 +441,7 @@ jobs:
                       if (outIdx >= 0) {
                           val outBuf = codec.getOutputBuffer(outIdx)!!.order(ByteOrder.LITTLE_ENDIAN)
                           val sb = outBuf.asShortBuffer()
-                          while (sb.remaining() >= srcCh) {
+                          while (sb.remaining() >= srcCh && leftList.size < maxSrcSamples) {
                               val l = sb.get() / 32768f
                               val r = if (srcCh > 1) sb.get() / 32768f else l
                               for (k in 2 until srcCh) sb.get()
@@ -609,24 +645,29 @@ jobs:
                       isLoading = true
                       statusText = localizedCtx.getString(R.string.status_copying)
                       scope.launch {
-                          val inputFile = File(baseContext.cacheDir, "input_song_temp")
-                          baseContext.contentResolver.openInputStream(it)?.use { input ->
-                              FileOutputStream(inputFile).use { output -> input.copyTo(output) }
+                          try {
+                              val inputFile = File(baseContext.cacheDir, "input_song_temp")
+                              baseContext.contentResolver.openInputStream(it)?.use { input ->
+                                  FileOutputStream(inputFile).use { output -> input.copyTo(output) }
+                              } ?: throw Exception("تعذر قراءة الملف المختار")
+                              statusText = localizedCtx.getString(R.string.status_offline_processing, modeLabel)
+                              helper.processOffline(
+                                  audioFile = inputFile,
+                                  mode = selectedMode,
+                                  onComplete = { file ->
+                                      isLoading = false
+                                      outputFile = file
+                                      statusText = localizedCtx.getString(R.string.status_done, file.name)
+                                  },
+                                  onError = { err ->
+                                      isLoading = false
+                                      statusText = localizedCtx.getString(R.string.status_error, err)
+                                  }
+                              )
+                          } catch (t: Throwable) {
+                              isLoading = false
+                              statusText = localizedCtx.getString(R.string.status_error, t.message ?: "خطأ في الملف")
                           }
-                          statusText = localizedCtx.getString(R.string.status_offline_processing, modeLabel)
-                          helper.processOffline(
-                              audioFile = inputFile,
-                              mode = selectedMode,
-                              onComplete = { file ->
-                                  isLoading = false
-                                  outputFile = file
-                                  statusText = localizedCtx.getString(R.string.status_done, file.name)
-                              },
-                              onError = { err ->
-                                  isLoading = false
-                                  statusText = localizedCtx.getString(R.string.status_error, err)
-                              }
-                          )
                       }
                   }
               }
@@ -741,11 +782,15 @@ jobs:
                       outputFile?.let { file ->
                           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                               Button(onClick = {
-                                  mediaPlayer?.release()
-                                  mediaPlayer = MediaPlayer().apply {
-                                      setDataSource(file.absolutePath)
-                                      prepare()
-                                      start()
+                                  try {
+                                      mediaPlayer?.release()
+                                      mediaPlayer = MediaPlayer().apply {
+                                          setDataSource(file.absolutePath)
+                                          prepare()
+                                          start()
+                                      }
+                                  } catch (t: Throwable) {
+                                      statusText = localizedCtx.getString(R.string.status_error, t.message ?: "تعذر تشغيل الملف")
                                   }
                               }) { Text(localizedCtx.getString(R.string.play_result)) }
 
@@ -756,13 +801,17 @@ jobs:
                               }) { Text(localizedCtx.getString(R.string.stop_playback)) }
 
                               OutlinedButton(onClick = {
-                                  val contentUri = FileProvider.getUriForFile(baseContext, "${baseContext.packageName}.fileprovider", file)
-                                  val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                      type = "audio/wav"
-                                      putExtra(Intent.EXTRA_STREAM, contentUri)
-                                      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                  try {
+                                      val contentUri = FileProvider.getUriForFile(baseContext, "${baseContext.packageName}.fileprovider", file)
+                                      val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                          type = "audio/wav"
+                                          putExtra(Intent.EXTRA_STREAM, contentUri)
+                                          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                      }
+                                      baseContext.startActivity(Intent.createChooser(shareIntent, localizedCtx.getString(R.string.share_chooser_title)))
+                                  } catch (t: Throwable) {
+                                      statusText = localizedCtx.getString(R.string.status_error, t.message ?: "تعذرت المشاركة")
                                   }
-                                  baseContext.startActivity(Intent.createChooser(shareIntent, localizedCtx.getString(R.string.share_chooser_title)))
                               }) { Text(localizedCtx.getString(R.string.share_save)) }
                           }
                       }
